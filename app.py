@@ -2,7 +2,6 @@ import streamlit as st
 from google import genai
 from dotenv import load_dotenv
 import os
-from fpdf import FPDF
 from textblob import TextBlob
 import matplotlib.pyplot as plt
 import plotly.express as px
@@ -11,6 +10,13 @@ import re
 import nltk
 from nltk.sentiment import SentimentIntensityAnalyzer
 import unicodedata
+import tempfile
+import PyPDF2
+from reportlab.pdfgen import canvas
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, Image
+from io import BytesIO
 
 # Download VADER lexicon if not present
 nltk.download('vader_lexicon', quiet=True)
@@ -38,26 +44,33 @@ def extract_speakers(transcript):
         speakers[s] = ' '.join(speakers[s])
     return speakers
 
-def generate_pdf(text):
-    # Clean text to remove non-ASCII characters
-    text = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode('ascii')
-    pdf = FPDF()
-    pdf.add_page()
-    pdf.set_font("Arial", size=12)
-    # Split text into lines
+def generate_pdf(text, image_path=None):
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=letter)
+    styles = getSampleStyleSheet()
+    story = []
     lines = text.split('\n')
     for line in lines:
-        # Handle headings: if starts with #, make bold and larger
+        line = line.strip()
+        if not line:
+            continue
         if line.startswith('# '):
-            pdf.set_font("Arial", 'B', 16)
-            pdf.multi_cell(0, 10, txt=line[2:])  # remove #
+            p = Paragraph(line[2:], styles['Heading1'])
         elif line.startswith('## '):
-            pdf.set_font("Arial", 'B', 14)
-            pdf.multi_cell(0, 10, txt=line[3:])
+            p = Paragraph(line[3:], styles['Heading2'])
         else:
-            pdf.set_font("Arial", size=12)
-            pdf.multi_cell(0, 10, txt=line)
-    return pdf.output(dest='S')
+            p = Paragraph(line, styles['Normal'])
+        story.append(p)
+        story.append(Spacer(1, 12))
+    if image_path:
+        story.append(PageBreak())
+        story.append(Paragraph("Sentiment Analysis Visualization", styles['Heading2']))
+        story.append(Spacer(1, 12))
+        img = Image(image_path, width=400, height=300)
+        story.append(img)
+    doc.build(story)
+    buffer.seek(0)
+    return buffer.getvalue()
 
 # Load environment variables
 load_dotenv()
@@ -101,23 +114,22 @@ if st.button("Generate Summary") and user_text.strip():
     From the following meeting transcript:
 
     1. Extract the meeting name (if available).
-    2. Generate a concise overall summary (2–3 sentences).
+    2. Generate a meeting agenda (2–3 sentences).
     3. Extract 5–7 key discussion points.
-    4. Extract the meeting agenda including main agenda items (if available).
-    5. Extract other meeting metadata including:
+    4. Extract meeting details including:
        - Meeting Date
        - Meeting Time
        - Platform (if mentioned)
        - Organizer details
        - Names of all participants/attendees
        - Total number of participants/attendees
-    6. Provide speaker-wise summaries: Identify each speaker (by name or label) and provide a concise summary of their key contributions and statements.
+    5. Provide speaker-wise summaries: Identify each speaker (by name or label) and provide a concise summary of their key contributions and statements.
 
     IMPORTANT RULES:
     - If any field is not available, use "N/A".
     - Do NOT infer missing information.
     - Output in a structured plain text format with markdown headings.
-    - Use # for main headings (e.g., # Meeting Name), ## for subheadings (e.g., ## Summary), and - for lists.
+    - Use # for main headings (e.g., # Meeting Name), ## for subheadings (e.g., ## Meeting Agenda), and - for lists.
     - Separate sections clearly.
 
     MEETING TRANSCRIPT:
@@ -184,12 +196,20 @@ if st.button("Generate Summary") and user_text.strip():
                  title='Sentiment Scores by Speaker')
     st.plotly_chart(fig)
 
-    # PDF download with sentiment
+    # Save the chart image for PDF
+    with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp_file:
+        fig.write_image(tmp_file.name)
+        image_path = tmp_file.name
+
+    # PDF download with sentiment and chart
     full_text = response.text + "\n\n" + sentiment_text
-    pdf_data = generate_pdf(full_text)
+    pdf_data = generate_pdf(full_text, image_path)
     st.download_button(
         label="Download as PDF",
         data=pdf_data,
         file_name="meeting_summary.pdf",
         mime="application/pdf"
     )
+
+    # Clean up temp file
+    os.unlink(image_path)
